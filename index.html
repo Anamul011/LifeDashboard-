@@ -2,8 +2,8 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <title>Life Dashboard </title>
-    <meta name="claude:search" content="A personal calendar for the                       semester. Shows classes, work shifts, meetings, sleep and tasks on a 24-hour week or month grid, with every unscheduled hour as a clickable green block. A Time Budget page totals hours per day, week or month. Dark navy schedule planner, timetable, weekly dashboard." />
+    <title>Life Dashboard — Spring 2027</title>
+    <meta name="claude:search" content="A personal calendar for the Spring 2027 semester. Shows classes, work shifts, meetings, sleep and tasks on a 24-hour week or month grid, with every unscheduled hour as a clickable green block. A Time Budget page totals hours per day, week or month. Dark navy schedule planner, timetable, weekly dashboard." />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark" />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap" />
@@ -12058,7 +12058,7 @@ function elapsed(start, end) {
 	}
 	return total;
 }
-/** BMCC                       days without classes (bmcc.cuny.edu, subject to change by the college). */
+/** BMCC Spring 2027 days without classes (bmcc.cuny.edu, subject to change by the college). */
 var NO_CLASS_DAYS = {
 	"2027-02-06": "No classes",
 	"2027-02-12": "Lincoln's Birthday",
@@ -12356,25 +12356,19 @@ function setRecurringSleep(series, days, from, startMin, durMin, color) {
 		days: days.length === 7 ? [] : days
 	})];
 }
-var zero = () => ({
-	sleep: 0,
-	work: 0,
-	class: 0,
-	meeting: 0,
-	personal: 0
-});
+var zero = (keys = KINDS) => Object.fromEntries(keys.map(k => [k, 0]));
 var REPORT_KINDS = ["sleep", "work", "class", "personal"];
-function dayStats(date, occs) {
+function dayStats(date, occs, keys = [...new Set([...KINDS, ...occs.map(o => o.kind)])]) {
 	const base = toIndex(date) * DAY;
-	const mask = new Uint8Array(DAY);
-	const count = new Uint8Array(DAY);
+	const mask = Array.from({length: DAY}, () => new Set());
+	const count = new Uint32Array(DAY);
 	let night = 0;
 	for (const o of occs) {
 		const a = Math.max(0, o.start - base);
 		const b = Math.min(DAY, o.end - base);
-		const bit = 1 << KINDS.indexOf(o.kind === "meeting" ? "class" : o.kind);
+		const bit = o.kind === "meeting" ? "class" : o.kind;
 		for (let m = a; m < b; m++) {
-			mask[m] |= bit;
+			mask[m].add(bit);
 			count[m]++;
 		}
 		if (o.kind === "sleep" && o.end > base && o.end <= base + 1440) night += elapsed(o.start, o.end);
@@ -12383,8 +12377,8 @@ function dayStats(date, occs) {
 		date,
 		days: 1,
 		total: DAY,
-		kinds: zero(),
-		only: zero(),
+		kinds: zero(keys),
+		only: zero(keys),
 		shared: 0,
 		busy: 0,
 		available: 0,
@@ -12419,8 +12413,8 @@ function dayStats(date, occs) {
 		if (count[m] > 1) st.conflict++;
 		let kinds = 0;
 		let last = "sleep";
-		KINDS.forEach((k, i) => {
-			if (mask[m] & 1 << i) {
+		mask[m].forEach((k) => {
+			if (true) {
 				st.kinds[k]++;
 				kinds++;
 				last = k;
@@ -12432,12 +12426,13 @@ function dayStats(date, occs) {
 	return st;
 }
 function periodStats(dates, occs) {
-	const perDay = dates.map((d) => dayStats(d, occs));
+	const keys = [...new Set([...KINDS, ...occs.map(o => o.kind)])];
+	const perDay = dates.map((d) => dayStats(d, occs, keys));
 	const sum = {
 		days: dates.length,
 		total: 0,
-		kinds: zero(),
-		only: zero(),
+		kinds: zero(keys),
+		only: zero(keys),
 		shared: 0,
 		busy: 0,
 		available: 0,
@@ -12448,7 +12443,7 @@ function periodStats(dates, occs) {
 	};
 	let run = null;
 	for (const d of perDay) {
-		for (const k of KINDS) {
+		for (const k of keys) {
 			sum.kinds[k] += d.kinds[k];
 			sum.only[k] += d.only[k];
 		}
@@ -13297,7 +13292,7 @@ var KIND_NAMES = [
 	["meeting", "Education meeting"],
 	["sleep", "Sleep"]
 ];
-function EventForm({ occ, draft, series, accepted, onDraft, onSave, onDelete, onDuplicate, onRestore, onClose }) {
+function EventForm({ categories = [], occ, draft, series, accepted, onDraft, onSave, onDelete, onDuplicate, onRestore, onClose }) {
 	const id = import_react.useId();
 	const [d, setD] = import_react.useState(draft);
 	const [error, setError] = import_react.useState("");
@@ -13357,7 +13352,7 @@ function EventForm({ occ, draft, series, accepted, onDraft, onSave, onDelete, on
 	const changeKind = (kind) => set({
 		kind,
 		breaks: kind === "class" && !!occ && d.breaks,
-		color: SWATCHES.includes(d.color) && !occ ? KIND_COLOR[kind] : d.color,
+		color: categoryColor(kind, categories),
 		title: kind === "sleep" && !d.title ? "Sleep" : d.title
 	});
 	const setLength = (min) => set({ to: toInput(fromInput(d.from || "12:00") + min) });
@@ -13415,7 +13410,7 @@ function EventForm({ occ, draft, series, accepted, onDraft, onSave, onDelete, on
 									className: "field font-normal",
 									value: d.kind,
 									onChange: (e) => changeKind(e.target.value),
-									children: KIND_NAMES.map(([k, n]) => /* @__PURE__ */ import_jsx_runtime.jsx("option", {
+									children: [...KIND_NAMES, ...categories.map(c => [c.id,c.name])].map(([k, n]) => /* @__PURE__ */ import_jsx_runtime.jsx("option", {
 										value: k,
 										children: n
 									}, k))
@@ -13885,7 +13880,9 @@ var REPEAT = [
 function parseSchedule(text) {
 	try {
 		const d = JSON.parse(text);
-		return d?.version === 1 && Array.isArray(d.series) && Number.isFinite(d.sleepTarget) && isTexts(d.accepted) && d.series.every((s) => isText(s.id) && isText(s.title) && isText(s.description) && KIND.includes(s.kind) && REPEAT.includes(s.repeat) && /^#[0-9a-f]{6}$/i.test(s.color) && isDate(s.start) && isDate(s.until) && Number.isFinite(s.startMin) && s.durMin > 0 && s.durMin <= 1440 && Array.isArray(s.days) && isTexts(s.skips) && isTexts(s.restored) && isTexts(s.done) && !!s.overrides && typeof s.overrides === "object") ? d : null;
+		const cats = d?.categories ?? [];
+		if (!Array.isArray(cats) || !cats.every(c => c && /^custom-[a-z0-9-]+$/.test(c.id) && typeof c.name === "string" && c.name.trim() && /^#[0-9a-f]{6}$/i.test(c.color)) || new Set(cats.map(c=>c.id)).size !== cats.length) return null;
+		return d?.version === 1 && Array.isArray(d.series) && Number.isFinite(d.sleepTarget) && isTexts(d.accepted) && d.series.every((s) => isText(s.id) && isText(s.title) && isText(s.description) && (KIND.includes(s.kind) || cats.some(c => c.id === s.kind)) && REPEAT.includes(s.repeat) && /^#[0-9a-f]{6}$/i.test(s.color) && isDate(s.start) && isDate(s.until) && Number.isFinite(s.startMin) && s.durMin > 0 && s.durMin <= 1440 && Array.isArray(s.days) && isTexts(s.skips) && isTexts(s.restored) && isTexts(s.done) && !!s.overrides && typeof s.overrides === "object") ? d : null;
 	} catch {
 		return null;
 	}
@@ -13973,12 +13970,15 @@ function useSchedule() {
 // src/TimeBudget.tsx
 var OVERLAP_COLOR = "#FBBF57";
 /** Slices that never count an overlapped minute twice, so they always add up to the whole period. */
-var slicesOf = (st) => [
-	...REPORT_KINDS.map((k) => ({
+var reportKeys = (categories = []) => [...REPORT_KINDS, ...categories.map(c => c.id)];
+var categoryLabel = (k, categories) => categories.find(c => c.id === k)?.name ?? KIND_LABEL[k] ?? k;
+var categoryColor = (k, categories) => categories.find(c => c.id === k)?.color ?? KIND_COLOR[k] ?? "#64748b";
+var slicesOf = (st, categories = []) => [
+	...reportKeys(categories).map((k) => ({
 		id: k,
-		label: KIND_LABEL[k],
-		value: st.only[k],
-		color: KIND_COLOR[k]
+		label: categoryLabel(k, categories),
+		value: st.only[k] ?? 0,
+		color: categoryColor(k, categories)
 	})),
 	{
 		id: "shared",
@@ -14012,13 +14012,24 @@ function sleepCheck(st, target) {
 		short: nights.filter((d) => d.night < target)
 	};
 }
-function TimeBudget({ st, title, dates, series, target, onEditSleep, onRecurring, onAddNight, onTarget }) {
+function CategoryCreator({categories,onCategory,onEditCategory,onDeleteCategory}) {
+ const [open,setOpen]=import_react.useState(false), [name,setName]=import_react.useState(""), [color,setColor]=import_react.useState("#f59e0b"), [edit,setEdit]=import_react.useState(null), [del,setDel]=import_react.useState(null), [dest,setDest]=import_react.useState("personal");
+ const j=import_jsx_runtime.jsx, js=import_jsx_runtime.jsxs;
+ const valid=name.trim() && ![...Object.values(KIND_LABEL),"Available","Available time","Overlap","Clock change",...categories.filter(c=>c.id!==edit).map(c=>c.name)].some(n=>n.toLowerCase()===name.trim().toLowerCase());
+ const reset=()=>{setEdit(null);setName("");setColor("#f59e0b")};
+ const line=(label,c,actions,key)=>js("div",{className:"flex items-center gap-2 py-1",children:[j("span",{style:{background:c,width:12,height:12,borderRadius:"50%",flexShrink:0}}),j("span",{className:"flex-1",children:label}),actions]},key);
+ return js("div",{className:"grid gap-2 mb-3",children:[j("button",{className:"btn",type:"button",onClick:()=>{setOpen(!open);setDel(null);reset()},children:open?"Close category manager":"Manage categories"}),open&&js("section",{className:"card p-3 grid gap-2",children:[j("h3",{className:"font-bold",children:"Manage Categories"}),...REPORT_KINDS.map(k=>line(KIND_LABEL[k],KIND_COLOR[k],j("span",{className:"text-soft",children:"Locked"}),k)),line("Available time",COLORS.available,j("span",{className:"text-soft",children:"Automatic"}),"available"),...categories.map(c=>line(c.name,c.color,js("div",{className:"flex gap-2",children:[j("button",{className:"btn",type:"button",onClick:()=>{setEdit(c.id);setName(c.name);setColor(c.color);setDel(null)},children:"Edit"}),j("button",{className:"btn",type:"button",onClick:()=>{setDel(c.id);setDest("personal");reset()},style:{color:"#f87171"},children:"Delete"})]}),c.id)),del&&js("div",{className:"card p-3 grid gap-2",children:[j("strong",{children:"Delete "+categories.find(c=>c.id===del)?.name+"?"}),j("p",{children:"Move existing tasks to another category. Their dates and times will not change."}),j("select",{className:"field",value:dest,onChange:e=>setDest(e.target.value),"aria-label":"Reassign tasks to",children:[...REPORT_KINDS.filter(k=>k!=="sleep").map(k=>j("option",{value:k,children:KIND_LABEL[k]},k)),...categories.filter(c=>c.id!==del).map(c=>j("option",{value:c.id,children:c.name},c.id))]}),js("div",{className:"flex gap-2",children:[j("button",{className:"btn",type:"button",onClick:()=>setDel(null),children:"Cancel"}),j("button",{className:"btn",type:"button",style:{color:"#f87171"},onClick:()=>{onDeleteCategory(del,dest);setDel(null)},children:"Confirm deletion"})]})]}),js("form",{className:"grid gap-2",onSubmit:e=>{e.preventDefault();if(!valid)return;const c={id:edit??("custom-"+newId().toLowerCase().replace(/[^a-z0-9-]/g,"")),name:name.trim(),color};if(edit)onEditCategory(c);else onCategory(c);reset()},children:[j("label",{children:edit?"Edit category":"New category name"}),j("input",{className:"field",placeholder:"e.g. Cooking, Fitness, Family",value:name,maxLength:40,onChange:e=>setName(e.target.value),"aria-label":"Category name"}),j("label",{children:"Category color"}),js("div",{className:"flex flex-wrap gap-2",children:[... ["#0d9488","#dc2626","#f59e0b","#9333ea","#ec4899","#0891b2"].map(c=>j("button",{type:"button",onClick:()=>setColor(c),style:{background:c,width:32,height:32,borderRadius:"50%",color:"white"},"aria-label":c,"aria-pressed":color===c,children:color===c?"✓":""},c)),j("input",{type:"color",value:color,onChange:e=>setColor(e.target.value),"aria-label":"Custom color"})]}),js("div",{className:"flex gap-2",children:[j("button",{className:"btn",type:"submit",disabled:!valid,children:edit?"Save changes":"+ Add category"}),edit&&j("button",{className:"btn",type:"button",onClick:reset,children:"Cancel editing"})]})]})]})]});
+}
+function remapCategory(series,from,to,color,oldColor,editing=false){
+ return series.map(s=>{const base=s.kind===from;const next={...s,overrides:Object.fromEntries(Object.entries(s.overrides).map(([date,o])=>{const match=(o.kind??s.kind)===from;return [date,match?{...o,...(!editing&&o.kind!==undefined?{kind:to}:{}),...(o.color!==undefined&&(!editing||o.color===oldColor)?{color}: {})}:o]}))};if(base){if(!editing)next.kind=to;if(!editing||s.color===oldColor)next.color=color;}return next;});
+}
+function TimeBudget({ categories = [], onCategory, onEditCategory, onDeleteCategory, st, title, dates, series, target, onEditSleep, onRecurring, onAddNight, onTarget }) {
 	const sleep = sleepCheck(st, target);
 	const ranked = [...st.perDay].sort((a, b) => b.available - a.available);
-	const rows = [...REPORT_KINDS.map((k) => ({
-		label: KIND_LABEL[k],
-		value: st.kinds[k],
-		color: KIND_COLOR[k]
+	const rows = [...reportKeys(categories).map((k) => ({
+		label: categoryLabel(k, categories),
+		value: st.kinds[k] ?? 0,
+		color: categoryColor(k, categories)
 	})), {
 		label: "Available",
 		value: st.available,
@@ -14072,12 +14083,13 @@ function TimeBudget({ st, title, dates, series, target, onEditSleep, onRecurring
 							" goes"
 						]
 					}),
+					import_jsx_runtime.jsx(CategoryCreator, {categories, onCategory, onEditCategory, onDeleteCategory}),
 					/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 						className: "flex flex-wrap items-center gap-x-8 gap-y-5",
 						children: [/* @__PURE__ */ import_jsx_runtime.jsx("div", {
 							className: "max-sm:mx-auto",
 							children: /* @__PURE__ */ import_jsx_runtime.jsxs(Donut, {
-								slices: slicesOf(st),
+								slices: slicesOf(st, categories),
 								size: 190,
 								children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
 									className: "text-3xl font-bold",
@@ -14189,10 +14201,10 @@ function TimeBudget({ st, title, dates, series, target, onEditSleep, onRecurring
 					}),
 					/* @__PURE__ */ import_jsx_runtime.jsx("ul", {
 						className: "flex flex-wrap gap-x-8 gap-y-2",
-						children: [...REPORT_KINDS.map((k) => [
-							KIND_LABEL[k],
-							semester.kinds[k],
-							KIND_COLOR[k]
+						children: [...reportKeys(categories).map((k) => [
+							categoryLabel(k, categories),
+							semester.kinds[k] ?? 0,
+							categoryColor(k, categories)
 						]), [
 							"Available",
 							semester.available,
@@ -14793,8 +14805,6 @@ var PANEL_KEY = "life-dashboard-panel";
 var FIRST_FULL_WEEK = addDays(startOfWeek(SEMESTER.start), 7);
 /** Open on the current week, or on the nearest full week of the semester. */
 var opening = (today) => today;
-
-		
 var readPanel = () => {
 	try {
 		return localStorage.getItem(PANEL_KEY) === "open";
@@ -14814,16 +14824,16 @@ var useMedia = (q) => {
 };
 function App({ resume, onState }) {
 	const { data, commit, undo, canUndo, toast, dismiss, canSave } = useSchedule();
-	const { series, sleepTarget: target, accepted } = data;
+	const { series, sleepTarget: target, accepted, categories = [] } = data;
 	const [now, setNow] = import_react.useState(() => nyClock(/* @__PURE__ */ new Date()));
 	import_react.useEffect(() => {
 		const t = setInterval(() => setNow(nyClock(/* @__PURE__ */ new Date())), 2e4);
 		return () => clearInterval(t);
 	}, []);
-	const [page, setPage] = import_react.useState(resume.page ?? "calendar");
-	const [mode, setMode] = import_react.useState(resume.mode ?? "week");
+	const [page, setPage] = import_react.useState("calendar");
+	const [mode, setMode] = import_react.useState("week");
 	const [period, setPeriod] = import_react.useState(resume.period ?? "week");
-	const [anchor, setAnchor] = import_react.useState(resume.anchor ?? opening(now.date));
+	const [anchor, setAnchor] = import_react.useState(() => opening(now.date));
 	const [modal, setModal] = import_react.useState(resume.modal ?? null);
 	const [day, setDay] = import_react.useState(null);
 	const [found, setFound] = import_react.useState(null);
@@ -15015,7 +15025,7 @@ function App({ resume, onState }) {
 		onFree: openFree,
 		onMove
 	};
-	const panelBody = /* @__PURE__ */ import_jsx_runtime.jsx(SidePanel, {
+	const panelBody = /* @__PURE__ */ import_jsx_runtime.jsx(SidePanel, { categories,
 		st,
 		inView,
 		title: span === "month" ? "This month at a glance" : "This week at a glance",
@@ -15101,7 +15111,7 @@ function App({ resume, onState }) {
 							className: "mr-auto min-w-0",
 							children: /* @__PURE__ */ import_jsx_runtime.jsx("h1", {
 								className: "truncate text-lg leading-tight font-bold md:text-[22px]",
-								children: "Life Dashboard ·                      "
+								children: "Life Dashboard · Spring 2027"
 							})
 						}),
 						/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
@@ -15290,6 +15300,9 @@ function App({ resume, onState }) {
 				] }) : /* @__PURE__ */ import_jsx_runtime.jsx("div", {
 					className: "min-h-0 flex-1 overflow-y-auto pb-4",
 					children: /* @__PURE__ */ import_jsx_runtime.jsx(TimeBudget, {
+						categories, onCategory: c => commit({categories: [...categories,c]}, "Category added"),
+ onEditCategory: c => commit({categories:categories.map(x=>x.id===c.id?c:x),series:remapCategory(series,c.id,c.id,c.color,categoryColor(c.id,categories),true)}, "Category updated"),
+ onDeleteCategory: (id,dest) => commit({categories:categories.filter(c=>c.id!==id),series:remapCategory(series,id,dest,categoryColor(dest,categories),categoryColor(id,categories))}, "Category deleted; tasks reassigned"),
 						st,
 						dates,
 						series,
@@ -15333,7 +15346,7 @@ function App({ resume, onState }) {
 					onAdd: addTask
 				})
 			}),
-			modal?.type === "event" && /* @__PURE__ */ import_jsx_runtime.jsx(EventForm, {
+			modal?.type === "event" && /* @__PURE__ */ import_jsx_runtime.jsx(EventForm, { categories,
 				occ: modal.occ,
 				draft: modal.draft,
 				series,
@@ -15479,7 +15492,7 @@ function Cards({ st, short }) {
 		}, name))
 	});
 }
-function SidePanel({ st, inView, title, series, now, onGo, onDone }) {
+function SidePanel({ categories = [], st, inView, title, series, now, onGo, onDone }) {
 	const legend = [...new Map(inView.map((o) => [o.title + o.color, o])).values()].sort((a, b) => a.title.localeCompare(b.title));
 	const upcoming = import_react.useMemo(() => {
 		const from = toIndex(now.date) * DAY + now.minute;
@@ -15520,7 +15533,7 @@ function SidePanel({ st, inView, title, series, now, onGo, onDone }) {
 					/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 						className: "grid justify-items-center gap-3",
 						children: [/* @__PURE__ */ import_jsx_runtime.jsxs(Donut, {
-							slices: slicesOf(st),
+							slices: slicesOf(st, categories),
 							size: 112,
 							children: [/* @__PURE__ */ import_jsx_runtime.jsx("b", {
 								className: "text-lg leading-tight",
@@ -15531,7 +15544,7 @@ function SidePanel({ st, inView, title, series, now, onGo, onDone }) {
 							})]
 						}), /* @__PURE__ */ import_jsx_runtime.jsx("ul", {
 							className: "grid w-full gap-1 text-[13px]",
-							children: slicesOf(st).filter((s) => s.value > 0).map((s) => /* @__PURE__ */ import_jsx_runtime.jsxs("li", {
+							children: slicesOf(st, categories).filter((s) => s.value > 0).map((s) => /* @__PURE__ */ import_jsx_runtime.jsxs("li", {
 								className: "flex items-center gap-2",
 								children: [
 									/* @__PURE__ */ import_jsx_runtime.jsx(Dot, { color: s.color }),
