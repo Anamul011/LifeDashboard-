@@ -14792,7 +14792,9 @@ function TimeGrid({ dates, occs, accepted, now, found, bare, minHour = 22, onOpe
 var PANEL_KEY = "life-dashboard-panel";
 var FIRST_FULL_WEEK = addDays(startOfWeek(SEMESTER.start), 7);
 /** Open on the current week, or on the nearest full week of the semester. */
-var opening = (today) => today < SEMESTER.start ? SEMESTER.start : today > SEMESTER.end ? SEMESTER.end : today;
+var opening = (today) => today;
+
+		
 var readPanel = () => {
 	try {
 		return localStorage.getItem(PANEL_KEY) === "open";
