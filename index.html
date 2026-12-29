@@ -12132,7 +12132,7 @@ function expand(series, from, to) {
 			if (seen.has(iso) || !occursOn(s, iso)) return;
 			seen.add(iso);
 			const occ = makeOccurrence(s, iso);
-			if (occ.start < hi && occ.end > lo) out.push(occ);
+			if (occ.start < hi && occ.end > lo && (!s.cleanupBefore || occ.end > toIndex(s.cleanupBefore)*DAY)) out.push(occ);
 		};
 		for (let i = toIndex(from) - 1; i <= toIndex(to) + 1; i++) add(fromIndex(i));
 		for (const iso of Object.keys(s.overrides)) if (s.overrides[iso].date) add(iso);
@@ -12425,9 +12425,9 @@ function dayStats(date, occs, keys = [...new Set([...KINDS, ...occs.map(o => o.k
 	}
 	return st;
 }
-function periodStats(dates, occs) {
-	const keys = [...new Set([...KINDS, ...occs.map(o => o.kind)])];
-	const perDay = dates.map((d) => dayStats(d, occs, keys));
+function periodStats(dates, occs, history = {}) {
+	const keys = [...new Set([...KINDS, ...occs.map(o => o.kind), ...dates.flatMap(d => Object.keys(history[d]?.kinds ?? {}))])];
+	const perDay = dates.map(d => history[d] ? { ...history[d], date:d, kinds:{...zero(keys),...history[d].kinds}, only:{...zero(keys),...history[d].only}, free:[] } : dayStats(d, occs, keys));
 	const sum = {
 		days: dates.length,
 		total: 0,
@@ -13733,7 +13733,7 @@ function DayStrip({ date, occs, vertical }) {
 		})
 	});
 }
-function MonthGrid({ month, occs, today, target, accepted, onDay }) {
+function MonthGrid({ history = {}, month, occs, today, target, accepted, onDay }) {
 	const n = daysInMonth(month);
 	const weeks = Math.ceil(((weekday(month) + 6) % 7 + n) / 7);
 	const cells = dateRange(startOfWeek(month), weeks * 7);
@@ -13755,7 +13755,7 @@ function MonthGrid({ month, occs, today, target, accepted, onDay }) {
 				children: cells.map((date) => {
 					const base = toIndex(date) * DAY;
 					const mine = occs.filter((o) => o.start < base + 1440 && o.end > base);
-					const st = dayStats(date, mine);
+					const st = history[date] ?? dayStats(date, mine);
 					const list = mine.filter((o) => o.kind !== "sleep" && o.start >= base).sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind) || a.start - b.start);
 					const show = list.slice(0, list.length > most ? most - 1 : most).sort((a, b) => a.start - b.start);
 					const out = date.slice(0, 7) !== month.slice(0, 7);
@@ -13881,11 +13881,49 @@ function parseSchedule(text) {
 	try {
 		const d = JSON.parse(text);
 		const cats = d?.categories ?? [];
+		if(d?.cleanupDate!==undefined && !isDate(d.cleanupDate)) return null;
+		if(d?.history!==undefined && (!d.history || typeof d.history!=="object" || Array.isArray(d.history) || !Object.entries(d.history).every(([date,h])=>isDate(date)&&h&&["total","shared","busy","available","conflict","lost","night"].every(k=>Number.isFinite(h[k])&&h[k]>=0)&&[h.kinds,h.only].every(x=>x&&typeof x==="object"&&Object.values(x).every(v=>Number.isFinite(v)&&v>=0))))) return null;
 		if (!Array.isArray(cats) || !cats.every(c => c && /^custom-[a-z0-9-]+$/.test(c.id) && typeof c.name === "string" && c.name.trim() && /^#[0-9a-f]{6}$/i.test(c.color)) || new Set(cats.map(c=>c.id)).size !== cats.length) return null;
 		return d?.version === 1 && Array.isArray(d.series) && Number.isFinite(d.sleepTarget) && isTexts(d.accepted) && d.series.every((s) => isText(s.id) && isText(s.title) && isText(s.description) && (KIND.includes(s.kind) || cats.some(c => c.id === s.kind)) && REPEAT.includes(s.repeat) && /^#[0-9a-f]{6}$/i.test(s.color) && isDate(s.start) && isDate(s.until) && Number.isFinite(s.startMin) && s.durMin > 0 && s.durMin <= 1440 && Array.isArray(s.days) && isTexts(s.skips) && isTexts(s.restored) && isTexts(s.done) && !!s.overrides && typeof s.overrides === "object") ? d : null;
 	} catch {
 		return null;
 	}
+}
+// V5: retain daily totals, not expired event details.
+function cleanupSchedule(data, today = nyClock(new Date()).date) {
+ const cutoff = data.cleanupDate && data.cleanupDate > today ? data.cleanupDate : today;
+ const boundary = toIndex(cutoff)*DAY;
+ const history = {...(data.history ?? {})};
+ const series = data.series;
+ const starts = series.flatMap(s => [s.start, ...Object.values(s.overrides).map(o=>o.date).filter(isDate)]);
+ const first = data.cleanupDate ?? (starts.length ? addDays(starts.sort()[0],-1) : cutoff);
+ if(first < cutoff) {
+  const occs = expand(series, first, addDays(cutoff,-1));
+  for(let i=toIndex(first);i<toIndex(cutoff);i++) {
+   const d=fromIndex(i); if(history[d]) continue;
+   const st=dayStats(d,occs); delete st.free; delete st.date; delete st.days;
+   history[d]=st;
+  }
+ }
+ const next=[];
+ for(const s of series) {
+  const live = iso => occursOn(s,iso) && makeOccurrence(s,iso).end > boundary;
+  const overrides=Object.fromEntries(Object.entries(s.overrides).filter(([d])=>live(d)));
+  if(s.repeat==='none') { if(live(s.start)) next.push({...s,overrides}); continue; }
+  const oldLive = [...new Set([addDays(cutoff,-1),addDays(cutoff,-2),...Object.keys(overrides)])].filter(d=>d<cutoff && live(d));
+  const start = [s.start>cutoff?s.start:cutoff,...oldLive].sort()[0];
+  if(s.until<start && !oldLive.length) continue;
+  // Keep the original recurrence rule and any future moved exceptions.
+  const keepDate=d=>d>=cutoff || oldLive.includes(d);
+  const n={...s,start,cleanupBefore:cutoff,overrides,skips:s.skips.filter(keepDate),restored:s.restored.filter(keepDate),done:s.done.filter(keepDate)};
+  // If no remaining occurrence exists, discard the exhausted series.
+  let has=oldLive.length>0;
+  for(let i=toIndex(start);!has&&i<=toIndex(s.until);i++) has=live(fromIndex(i));
+  if(has) next.push(n);
+ }
+ const ids=new Set(next.map(s=>s.id));
+ const accepted=data.accepted.filter(pair=>pair.split('|').every(k=>{const [id,d]=k.split('@');return ids.has(id)&&(!d||d>=cutoff||next.some(s=>s.id===id&&occursOn(s,d)&&makeOccurrence(s,d).end>boundary));}));
+ return {...data,series:next,accepted,history,cleanupDate:cutoff};
 }
 function load() {
 	try {
@@ -13893,12 +13931,12 @@ function load() {
 		localStorage.setItem(KEY + ":probe", "1");
 		localStorage.removeItem(KEY + ":probe");
 		return {
-			data: raw && parseSchedule(raw) || freshSchedule(),
+			data: cleanupSchedule(raw && parseSchedule(raw) || freshSchedule()),
 			canSave: true
 		};
 	} catch {
 		return {
-			data: freshSchedule(),
+			data: cleanupSchedule(freshSchedule()),
 			canSave: false
 		};
 	}
@@ -13912,6 +13950,7 @@ function useSchedule() {
 	const past = import_react.useRef([]);
 	const current = import_react.useRef(data);
 	const write = import_react.useCallback((next) => {
+		next = cleanupSchedule(next);
 		current.current = next;
 		setData(next);
 		setDepth(past.current.length);
@@ -13922,6 +13961,10 @@ function useSchedule() {
 			setCanSave(false);
 		}
 	}, []);
+	import_react.useEffect(() => {
+		const refresh=()=>{const today=nyClock(new Date()).date;if(current.current.cleanupDate!==today && (!current.current.cleanupDate || current.current.cleanupDate<today)){past.current=[];write(current.current);}};
+		write(current.current); const timer=setInterval(refresh,20000); addEventListener("focus",refresh); return ()=>{clearInterval(timer);removeEventListener("focus",refresh);};
+	},[write]);
 	const commit = import_react.useCallback((change, text) => {
 		past.current = [...past.current.slice(-49), current.current];
 		write({
@@ -13948,9 +13991,9 @@ function useSchedule() {
 		const on = (e) => {
 			const next = e.key === KEY && e.newValue ? parseSchedule(e.newValue) : null;
 			if (next) {
-				current.current = next;
+				current.current = cleanupSchedule(next);
 				past.current = [];
-				setData(next);
+				setData(current.current);
 				setDepth(0);
 			}
 		};
@@ -14023,7 +14066,7 @@ function CategoryCreator({categories,onCategory,onEditCategory,onDeleteCategory}
 function remapCategory(series,from,to,color,oldColor,editing=false){
  return series.map(s=>{const base=s.kind===from;const next={...s,overrides:Object.fromEntries(Object.entries(s.overrides).map(([date,o])=>{const match=(o.kind??s.kind)===from;return [date,match?{...o,...(!editing&&o.kind!==undefined?{kind:to}:{}),...(o.color!==undefined&&(!editing||o.color===oldColor)?{color}: {})}:o]}))};if(base){if(!editing)next.kind=to;if(!editing||s.color===oldColor)next.color=color;}return next;});
 }
-function TimeBudget({ categories = [], onCategory, onEditCategory, onDeleteCategory, st, title, dates, series, target, onEditSleep, onRecurring, onAddNight, onTarget }) {
+function TimeBudget({ history = {}, categories = [], onCategory, onEditCategory, onDeleteCategory, st, title, dates, series, target, onEditSleep, onRecurring, onAddNight, onTarget }) {
 	const sleep = sleepCheck(st, target);
 	const ranked = [...st.perDay].sort((a, b) => b.available - a.available);
 	const rows = [...reportKeys(categories).map((k) => ({
@@ -14037,8 +14080,8 @@ function TimeBudget({ categories = [], onCategory, onEditCategory, onDeleteCateg
 	}];
 	const counted = st.conflict;
 	const semester = import_react.useMemo(() => {
-		return periodStats(dateRange(SEMESTER.start, toIndex(SEMESTER.end) - toIndex(SEMESTER.start) + 1), expand(series, SEMESTER.start, SEMESTER.end));
-	}, [series]);
+		return periodStats(dateRange(SEMESTER.start, toIndex(SEMESTER.end) - toIndex(SEMESTER.start) + 1), expand(series, SEMESTER.start, SEMESTER.end), history);
+	}, [series, history]);
 	const facts = [
 		[
 			"Longest free stretch",
@@ -14172,7 +14215,7 @@ function TimeBudget({ categories = [], onCategory, onEditCategory, onDeleteCateg
 				})]
 			}),
 			/* @__PURE__ */ import_jsx_runtime.jsx(SleepPlan, {
-				dates,
+				history, dates,
 				series,
 				target,
 				onEditSleep,
@@ -14226,12 +14269,12 @@ function TimeBudget({ categories = [], onCategory, onEditCategory, onDeleteCateg
 		]
 	});
 }
-function SleepPlan({ dates, series, target, onEditSleep, onRecurring, onAddNight, onTarget }) {
+function SleepPlan({ history = {}, dates, series, target, onEditSleep, onRecurring, onAddNight, onTarget }) {
 	const [many, setMany] = import_react.useState(false);
 	const monday = startOfWeek(dates.length > 7 ? addDays(dates[0], 6) : dates[0]);
 	const week = dateRange(monday, 7);
 	const occs = expand(series, addDays(monday, -1), week[6]).filter((o) => o.kind === "sleep");
-	const st = periodStats(week, occs);
+	const st = periodStats(week, occs, history);
 	const { got, goal, short } = sleepCheck(st, target);
 	return /* @__PURE__ */ import_jsx_runtime.jsxs("section", {
 		className: "card p-5 lg:col-span-2",
@@ -14481,7 +14524,7 @@ function layout(occs, base) {
 	close();
 	return segs;
 }
-function TimeGrid({ dates, occs, accepted, now, found, bare, minHour = 22, onOpen, onFree, onMove, onDay }) {
+function TimeGrid({ history = {}, dates, occs, accepted, now, found, bare, minHour = 22, onOpen, onFree, onMove, onDay }) {
 	const scroller = import_react.useRef(null);
 	const body = import_react.useRef(null);
 	const head = import_react.useRef(null);
@@ -14512,9 +14555,9 @@ function TimeGrid({ dates, occs, accepted, now, found, bare, minHour = 22, onOpe
 	const clashing = import_react.useMemo(() => new Set(findConflicts(shown, accepted).flatMap((c) => [c.a.key, c.b.key])), [shown, accepted]);
 	const columns = import_react.useMemo(() => dates.map((date) => ({
 		date,
-		stats: dayStats(date, shown),
-		segs: layout(shown, toIndex(date) * DAY)
-	})), [dates, shown]);
+		stats: history[date] ? {...history[date],free:[]} : dayStats(date, shown),
+		segs: date < now.date ? [] : layout(shown, toIndex(date) * DAY)
+	})), [dates, shown, history, now.date]);
 	const begin = (e, o, mode) => {
 		moved.current = false;
 		if (e.pointerType === "touch" || e.button !== 0) return;
@@ -14663,7 +14706,7 @@ function TimeGrid({ dates, occs, accepted, now, found, bare, minHour = 22, onOpe
 						className: "relative border-l border-line",
 						"data-date": date,
 						children: [
-							stats.free.map((f) => {
+							date < now.date ? /* @__PURE__ */ import_jsx_runtime.jsx("div", {className:"p-2 text-xs text-soft",children:"Past day · totals only"}) : stats.free.map((f) => {
 								const h = (f.end - f.start) * px;
 								return /* @__PURE__ */ import_jsx_runtime.jsx("button", {
 									className: "slot slot-free",
@@ -14824,7 +14867,7 @@ var useMedia = (q) => {
 };
 function App({ resume, onState }) {
 	const { data, commit, undo, canUndo, toast, dismiss, canSave } = useSchedule();
-	const { series, sleepTarget: target, accepted, categories = [] } = data;
+	const { series, sleepTarget: target, accepted, categories = [], history = {} } = data;
 	const [now, setNow] = import_react.useState(() => nyClock(/* @__PURE__ */ new Date()));
 	import_react.useEffect(() => {
 		const t = setInterval(() => setNow(nyClock(/* @__PURE__ */ new Date())), 2e4);
@@ -14871,7 +14914,7 @@ function App({ resume, onState }) {
 		dates,
 		last
 	]);
-	const st = import_react.useMemo(() => periodStats(dates, occs), [dates, occs]);
+	const st = import_react.useMemo(() => periodStats(dates, occs, history), [dates, occs, history]);
 	const inView = import_react.useMemo(() => {
 		const [lo, hi] = [toIndex(dates[0]) * DAY, (toIndex(last) + 1) * DAY];
 		return occs.filter((o) => o.start < hi && o.end > lo);
@@ -14906,7 +14949,8 @@ function App({ resume, onState }) {
 	const openFree = (f) => openDraft(null, blankDraft(f.start, Math.min(f.end, f.start + 60)));
 	const addTask = () => {
 		const today = toIndex(now.date) * DAY + Math.ceil(now.minute / 15) * 15;
-		const base = day ?? (dates.includes(now.date) ? now.date : phone || span === "day" ? anchor : dates.find(inSemester) ?? dates[0]);
+		const chosen = day ?? (dates.includes(now.date) ? now.date : phone || span === "day" ? anchor : dates.find(inSemester) ?? dates[0]);
+		const base = chosen < now.date ? now.date : chosen;
 		const from = Math.max(base === now.date ? today : 0, toIndex(base) * DAY + 480);
 		const start = nextFree(series, from, 60) ?? from;
 		openDraft(null, blankDraft(start, start + 60));
@@ -15017,7 +15061,7 @@ function App({ resume, onState }) {
 		commit({ series: next }, "Sleep updated for this week");
 	};
 	const gridProps = {
-		occs,
+		history, occs,
 		accepted,
 		now,
 		found,
@@ -15242,7 +15286,7 @@ function App({ resume, onState }) {
 							className: "card min-h-0 min-w-0 flex-1 overflow-hidden",
 							"aria-label": "Calendar",
 							children: mode === "month" ? /* @__PURE__ */ import_jsx_runtime.jsx(MonthGrid, {
-								month: startOfMonth(anchor),
+								history, month: startOfMonth(anchor),
 								occs,
 								today: now.date,
 								target,
@@ -15300,9 +15344,9 @@ function App({ resume, onState }) {
 				] }) : /* @__PURE__ */ import_jsx_runtime.jsx("div", {
 					className: "min-h-0 flex-1 overflow-y-auto pb-4",
 					children: /* @__PURE__ */ import_jsx_runtime.jsx(TimeBudget, {
-						categories, onCategory: c => commit({categories: [...categories,c]}, "Category added"),
+						history, categories, onCategory: c => commit({categories: [...categories,c]}, "Category added"),
  onEditCategory: c => commit({categories:categories.map(x=>x.id===c.id?c:x),series:remapCategory(series,c.id,c.id,c.color,categoryColor(c.id,categories),true)}, "Category updated"),
- onDeleteCategory: (id,dest) => commit({categories:categories.filter(c=>c.id!==id),series:remapCategory(series,id,dest,categoryColor(dest,categories),categoryColor(id,categories))}, "Category deleted; tasks reassigned"),
+ onDeleteCategory: (id,dest) => commit({history:Object.fromEntries(Object.entries(history).map(([d,h])=>{const kinds={...h.kinds},only={...h.only};const a=only[id]??0;kinds[dest]=Math.min(h.busy,(kinds[dest]??0)+a);only[dest]=(only[dest]??0)+a;delete kinds[id];delete only[id];return [d,{...h,kinds,only}];})),categories:categories.filter(c=>c.id!==id),series:remapCategory(series,id,dest,categoryColor(dest,categories),categoryColor(id,categories))}, "Category deleted; tasks reassigned"),
 						st,
 						dates,
 						series,
@@ -15391,12 +15435,12 @@ function App({ resume, onState }) {
 				onKeep: (c, every) => commit({ accepted: [...accepted, every ? seriesPairId(c.a, c.b) : pairId(c.a, c.b)] }, "Both kept")
 			}),
 			modal?.type === "backup" && /* @__PURE__ */ import_jsx_runtime.jsx(BackupDialog, {
-				json: JSON.stringify(data),
+				json: JSON.stringify(cleanupSchedule(data)),
 				canSave,
 				onClose: () => setModal(null),
 				onRestore: (t) => {
 					const next = parseSchedule(t);
-					if (next) commit(next, "Backup restored");
+					if (next) commit(cleanupSchedule({...next,history:next.history ?? {},cleanupDate:next.cleanupDate ?? undefined}), "Backup restored");
 					return !!next;
 				}
 			}),
@@ -15610,7 +15654,7 @@ function SidePanel({ categories = [], st, inView, title, series, now, onGo, onDo
 }
 function DayBody({ date, onAdd, ...grid }) {
 	const dates = import_react.useMemo(() => [date], [date]);
-	const st = periodStats(dates, grid.occs);
+	const st = periodStats(dates, grid.occs, grid.history);
 	return /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 		className: "flex items-center justify-between gap-3 border-b border-line px-5 py-2 text-sm",
 		children: [/* @__PURE__ */ import_jsx_runtime.jsxs("span", { children: [
